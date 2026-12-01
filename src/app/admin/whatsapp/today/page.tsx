@@ -57,6 +57,10 @@ export default async function NudgesForTodayPage({ searchParams }: { searchParam
     { label: label("last25"), count: plan.sections.last25.length, newRound: false },
     ...(plan.category ? [{ label: label(plan.category), count: plan.sections[plan.category].length, newRound: plan.newRounds.includes(plan.category) }] : []),
   ];
+  const picks = ROTATION.map((g) => {
+    const p = planBatch(groups, settings.perRunLimit, 0, g);
+    return { key: g, label: label(g), count: p.sections[g].length, newRound: p.newRounds.includes(g) };
+  });
   const nextCategory = plan.category;
   const afterThat = nextCategory ? ROTATION[(ROTATION.indexOf(nextCategory) + 1) % ROTATION.length] : null;
   // Sections to show: the 25-days list always, plus whichever list(s) the batch used.
@@ -117,6 +121,8 @@ export default async function NudgesForTodayPage({ searchParams }: { searchParam
             latestAt={latest ? latest.at.toISOString() : null}
             latestIsToday={latestIsToday}
             next={next}
+            picks={picks}
+            last25={plan.sections.last25.length}
             note={
               nextCategory
                 ? `Today's list: ${label(nextCategory)}${afterThat && afterThat !== nextCategory ? `  ·  next time: ${label(afterThat)}` : ""}`

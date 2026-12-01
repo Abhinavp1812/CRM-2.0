@@ -8,6 +8,9 @@
  */
 export const NUDGED_STATUSES = ["SENT", "LISTED"];
 export const BATCH_TRIGGER = "list";
+/** A "Nudges for today" batch for a list picked by hand (does not move the rotation). */
+export const PICK_TRIGGER = "list-pick";
+export const BATCH_TRIGGERS = [BATCH_TRIGGER, PICK_TRIGGER];
 
 export function statusText(status: string): string {
   if (status === "SENT") return "Sent";
@@ -18,5 +21,6 @@ export function statusText(status: string): string {
 export function triggerText(trigger: string): string {
   if (trigger === "automatic") return "Automatic";
   if (trigger === BATCH_TRIGGER) return "Nudges for today";
+  if (trigger === PICK_TRIGGER) return "Nudges for today (picked list)";
   return "Manual";
 }

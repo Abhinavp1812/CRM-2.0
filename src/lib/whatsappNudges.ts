@@ -3,7 +3,7 @@ import { loadInsights, type LeadFacts } from "@/lib/insights";
 import { getTemplates, sendTemplate, type AnantyaTemplate } from "@/lib/anantya";
 import { buildNudgeLists, NUDGE_LISTS } from "@/lib/nudgeLists";
 import { formatDateIN, todayIsoIST } from "@/lib/formatDate";
-import { NUDGED_STATUSES, BATCH_TRIGGER } from "@/lib/whatsappStatus";
+import { NUDGED_STATUSES, BATCH_TRIGGER, PICK_TRIGGER, BATCH_TRIGGERS } from "@/lib/whatsappStatus";
 
 /**
  * WhatsApp nudges via Anantya.ai - sending side of Admin > WhatsApp.
@@ -461,10 +461,18 @@ export const BATCH_SECTIONS: GroupKey[] = ["last25", "one", "two", "three", "fre
 export function planBatch(
   groups: Record<GroupKey, AudienceRow[]>,
   batchSize: number,
-  rotationIndex: number
+  rotationIndex: number,
+  /** Pick this list instead of the rotation's turn (nothing is skipped). */
+  only?: GroupKey
 ): { sections: Record<GroupKey, LeadFacts[]>; newRounds: GroupKey[]; category: GroupKey | null; categoryIndex: number } {
   const sections = Object.fromEntries(BATCH_SECTIONS.map((g) => [g, [] as LeadFacts[]])) as Record<GroupKey, LeadFacts[]>;
   sections.last25 = groups.last25.filter((r) => !r.excluded).map((r) => r.lead);
+  if (only) {
+    const q = roundQueue(groups[only]);
+    sections[only] = q.candidates.slice(0, batchSize);
+    const used = sections[only].length > 0;
+    return { sections, newRounds: used && q.startsNewRound ? [only] : [], category: used ? only : null, categoryIndex: ROTATION.indexOf(only) };
+  }
   for (let i = 0; i < ROTATION.length; i++) {
     const index = (((rotationIndex + i) % ROTATION.length) + ROTATION.length) % ROTATION.length;
     const g = ROTATION[index];
@@ -492,7 +500,7 @@ export interface BatchResult {
  * next customers, and the cooldown keeps the CRM's own sending off them too.
  * Nothing is sent from here; the team sends from the Anantya platform.
  */
-export async function generateBatch(userId: string | null): Promise<BatchResult> {
+export async function generateBatch(userId: string | null, only?: GroupKey): Promise<BatchResult> {
   const empty = Object.fromEntries(BATCH_SECTIONS.map((g) => [g, 0])) as Record<GroupKey, number>;
   const tablesReady = await prisma.whatsAppMessage.count({ take: 1 }).then(
     () => true,
@@ -502,9 +510,18 @@ export async function generateBatch(userId: string | null): Promise<BatchResult>
 
   const settings = await getNudgeSettings();
   const { groups } = await buildAudience(settings);
-  const { sections, newRounds, category, categoryIndex } = planBatch(groups, settings.perRunLimit, settings.batchRotationIndex);
+  const { sections, newRounds, category, categoryIndex } = planBatch(groups, settings.perRunLimit, settings.batchRotationIndex, only);
   const total = BATCH_SECTIONS.reduce((n, g) => n + sections[g].length, 0);
-  if (total === 0) return { at: null, counts: empty, category: null, newRounds: [], skippedReason: "Nobody to nudge right now - everyone is in the cooldown." };
+  if (total === 0)
+    return {
+      at: null,
+      counts: empty,
+      category: null,
+      newRounds: [],
+      skippedReason: only
+        ? `Nobody in "${GROUPS.find((g) => g.key === only)!.label}" can be nudged right now - everyone there is in the cooldown.`
+        : "Nobody to nudge right now - everyone is in the cooldown.",
+    };
 
   const at = new Date();
   {
@@ -517,7 +534,8 @@ export async function generateBatch(userId: string | null): Promise<BatchResult>
     await saveNudgeSettings({
       ...latest,
       rounds,
-      batchRotationIndex: category ? (categoryIndex + 1) % ROTATION.length : latest.batchRotationIndex,
+      // A hand-picked list doesn't move the rotation.
+      batchRotationIndex: category && !only ? (categoryIndex + 1) % ROTATION.length : latest.batchRotationIndex,
     });
   }
   await prisma.whatsAppMessage.createMany({
@@ -529,7 +547,7 @@ export async function generateBatch(userId: string | null): Promise<BatchResult>
         templateId: 0,
         templateName: null,
         isTest: false,
-        trigger: BATCH_TRIGGER,
+        trigger: only ? PICK_TRIGGER : BATCH_TRIGGER,
         status: "LISTED",
         sentById: userId,
         createdAt: at,
@@ -543,7 +561,7 @@ export async function generateBatch(userId: string | null): Promise<BatchResult>
 export async function loadBatchHistory(take = 30): Promise<{ at: Date; count: number }[]> {
   const rows = await prisma.whatsAppMessage.groupBy({
     by: ["createdAt"],
-    where: { trigger: BATCH_TRIGGER, status: "LISTED" },
+    where: { trigger: { in: BATCH_TRIGGERS }, status: "LISTED" },
     _count: { _all: true },
     orderBy: { createdAt: "desc" },
     take,
@@ -554,7 +572,7 @@ export async function loadBatchHistory(take = 30): Promise<{ at: Date; count: nu
 /** Every customer in one batch. */
 export function loadBatchRows(at: Date) {
   return prisma.whatsAppMessage.findMany({
-    where: { trigger: BATCH_TRIGGER, status: "LISTED", createdAt: at },
+    where: { trigger: { in: BATCH_TRIGGERS }, status: "LISTED", createdAt: at },
     orderBy: { createdAt: "asc" },
     include: { customer: { select: { id: true, name: true } } },
   });
@@ -562,10 +580,10 @@ export function loadBatchRows(at: Date) {
 
 /** Undo a batch made by mistake: those customers go back to the front of their queues. */
 export async function deleteBatch(at: Date): Promise<number> {
-  const where = { trigger: BATCH_TRIGGER, status: "LISTED", createdAt: at };
-  const used = await prisma.whatsAppMessage.findFirst({ where: { ...where, group: { in: ROTATION } }, select: { group: true } });
+  const where = { trigger: { in: BATCH_TRIGGERS }, status: "LISTED", createdAt: at };
+  // Only a rotation batch gives its turn back; a hand-picked list never moved the rotation.
+  const used = await prisma.whatsAppMessage.findFirst({ where: { ...where, trigger: BATCH_TRIGGER, group: { in: ROTATION } }, select: { group: true } });
   const r = await prisma.whatsAppMessage.deleteMany({ where });
-  // Give the turn back to the list this batch came from.
   const index = used ? ROTATION.indexOf(used.group as GroupKey) : -1;
   if (index >= 0) {
     const latest = await getNudgeSettings();
