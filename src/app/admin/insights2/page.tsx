@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import Layout from "@/components/Layout";
 import MultiSelect from "@/components/MultiSelect";
-import { loadInsights, parseFilters, applyFilters, NO_CAMPAIGN, NO_OWNER, type InsightFilters, type LeadFacts } from "@/lib/insights";
+import { loadInsights, parseFilters, applyFilters, NO_CAMPAIGN, NO_OWNER, ADMIN_CALLER, type InsightFilters, type LeadFacts } from "@/lib/insights";
 import { TREE, treeStats, findNode, flattenTree, conversionByCategory, nodeList, type TreeNode, type NodeStats } from "@/lib/journeyTree";
 import { SEGMENTS, segmentInfo, isSegmentKey, type SegmentKey } from "@/lib/segments";
 import { buildQuery, oneParam, type SearchParamsRecord } from "@/lib/params";
@@ -37,14 +37,32 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
   const raw = await searchParams;
   const filters: InsightFilters = { ...parseFilters(raw), salon: [] };
   const nodeKey = oneParam(raw.node);
-  const selected = nodeKey ? findNode(nodeKey) : null;
+  const treeSelected = nodeKey ? findNode(nodeKey) : null;
   const segParam = oneParam(raw.seg);
   const seg: SegmentKey | null = isSegmentKey(segParam) ? segParam : null;
   const page = Math.max(1, parseInt(oneParam(raw.page) || "1", 10) || 1);
 
-  const { leads: allLeads } = await loadInsights();
+  const { leads: allLeads } = await loadInsights({ callers: filters.owner });
   const leads = applyFilters(allLeads, filters);
   const stats = treeStats(leads);
+
+  // Picked agents' customers that an admin has called - they count as called, marked "by Admin".
+  const agentIds = filters.owner.filter((o) => o !== ADMIN_CALLER && o !== NO_OWNER);
+  const showAdminOnly = agentIds.length > 0 && !filters.owner.includes(ADMIN_CALLER);
+  const adminOnly = showAdminOnly ? leads.filter((l) => l.calledByAdmin) : [];
+  const adminOnlyNode: TreeNode = {
+    key: "admin_only",
+    title: "Called by Admin",
+    help: "These customers were called (a remark saved) by an admin. They count as called for the agent; the lists mark them “by Admin”.",
+    tone: "neutral",
+    leaves: [],
+  };
+  if (showAdminOnly) {
+    const bySegment = Object.fromEntries(SEGMENTS.map((s) => [s.key, 0])) as Record<SegmentKey, number>;
+    for (const l of adminOnly) bySegment[l.segmentAtStart]++;
+    stats.set("admin_only", { total: adminOnly.length, bySegment });
+  }
+  const selected = nodeKey === "admin_only" && showAdminOnly ? adminOnlyNode : treeSelected;
   const byCategory = conversionByCategory(leads);
   const st = (key: string) => stats.get(key)!;
 
@@ -107,9 +125,13 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
     { value: NO_CAMPAIGN, label: "No campaign", count: campaignCounts.get(NO_CAMPAIGN) ?? 0 },
   ];
   const ownerCounts = countBy(allLeads.map((l) => l.ownerKey));
-  const ownerOptions = Array.from(new Map(allLeads.map((l) => [l.ownerKey, l.ownerName])))
-    .map(([value, label]) => ({ value, label, count: ownerCounts.get(value) ?? 0 }))
-    .sort((a, b) => (a.value === NO_OWNER ? 1 : b.value === NO_OWNER ? -1 : a.label.localeCompare(b.label)));
+  const ownerOptions = [
+    ...Array.from(new Map(allLeads.map((l) => [l.ownerKey, l.ownerName])))
+      .map(([value, label]) => ({ value, label, count: ownerCounts.get(value) ?? 0 }))
+      .sort((a, b) => (a.value === NO_OWNER ? 1 : b.value === NO_OWNER ? -1 : a.label.localeCompare(b.label))),
+    { value: ADMIN_CALLER, label: "Admin (customers admins called)", count: allLeads.filter((l) => l.calledByAdmin).length },
+  ];
+  const pickedAgentNames = ownerOptions.filter((o) => agentIds.includes(o.value)).map((o) => o.label);
 
   // Headline: where everyone stands now.
   const total = st("all").total;
@@ -127,7 +149,11 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
     { label: "Waiting for first call", value: waiting, color: "#cbd5e1", href: nodeHref("nocall_never") },
   ];
 
-  const rows = selected ? nodeList(leads, selected, seg) : [];
+  const rows = !selected
+    ? []
+    : selected.key === "admin_only"
+      ? adminOnly.filter((l) => !seg || l.segmentAtStart === seg).sort((a, b) => b.joinedAt.getTime() - a.joinedAt.getTime())
+      : nodeList(leads, selected, seg);
   const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const pageRows = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const selectedPath = selected ? flattenTree().find((x) => x.node.key === selected.key) : null;
@@ -206,11 +232,24 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
             );
           })}
           <span className="text-slate-400 ml-1">
-            &ldquo;Joined&rdquo; = the day they registered or first tried to book. &ldquo;Booked&rdquo; = made a paid booking (Success / Partially Paid, not
+            &ldquo;Agent&rdquo; = the customer&apos;s owner. Customers an admin called are marked &ldquo;by Admin&rdquo;; pick &ldquo;Admin&rdquo; to see only the
+            admins&apos; own calls. &ldquo;Joined&rdquo; = the day they registered or first tried to book. &ldquo;Booked&rdquo; = made a paid booking (Success / Partially Paid, not
             cancelled) on any day in those dates. &ldquo;Category (now)&rdquo; = paid visits up to today.
           </span>
         </div>
       </form>
+
+      {showAdminOnly && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 mb-5 text-sm text-amber-900 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>
+            <b>{num(adminOnly.length)}</b> of {pickedAgentNames.join(", ")}&apos;s customers were called by <b>Admin</b>. They count as called, and are marked{" "}
+            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[11px] font-medium">by Admin</span> in the lists.
+          </span>
+          {adminOnly.length > 0 && (
+            <Link href={nodeHref("admin_only")} className="text-blue-700 hover:underline font-medium">See them →</Link>
+          )}
+        </div>
+      )}
 
       {/* ---------- Headline ---------- */}
       <div className="grid grid-cols-1 xl:grid-cols-5 gap-5 mb-6">
@@ -874,6 +913,14 @@ function SegBadge({ k }: { k: SegmentKey }) {
   );
 }
 
+function ByAdmin() {
+  return (
+    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-medium align-middle" title="An admin has called this customer (saved a remark)">
+      by Admin
+    </span>
+  );
+}
+
 function CustomerTable({ rows }: { rows: LeadFacts[] }) {
   if (rows.length === 0) return <div className="bg-white rounded-lg shadow p-8 text-center text-gray-600 mb-6">No customers here.</div>;
   return (
@@ -902,6 +949,7 @@ function CustomerTable({ rows }: { rows: LeadFacts[] }) {
             <tr key={r.id} className="hover:bg-gray-50 align-top">
               <td className="px-3 py-3 font-medium text-gray-900">
                 {r.name ?? "(no name)"}
+                {r.calledByAdmin && <ByAdmin />}
                 {r.city && <div className="text-xs text-slate-400 font-normal">{r.city}</div>}
                 {r.doNotContact && <div className="text-[11px] text-rose-600 font-normal">Do not contact</div>}
               </td>
@@ -1032,6 +1080,7 @@ function PayTable({ rows }: { rows: LeadFacts[] }) {
               <tr key={r.id} className="hover:bg-gray-50 align-top">
                 <td className="px-3 py-3 font-medium text-gray-900">
                   {r.name ?? "(no name)"}
+                  {r.calledByAdmin && <ByAdmin />}
                   {r.city && <div className="text-xs text-slate-400 font-normal">{r.city}</div>}
                 </td>
                 <td className="px-3 py-3 font-mono text-gray-700 whitespace-nowrap">{r.phone}</td>

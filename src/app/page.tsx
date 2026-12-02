@@ -545,6 +545,7 @@ function FollowupRow({
           )}
           <LeadTemperatureBadge temperature={f.leadTemperature} />
           {f.currentRemark && <span className="text-xs text-slate-400">{f.currentRemark}</span>}
+          {f.remarkByAdmin && <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-medium" title="This remark was saved by an admin">by Admin</span>}
         </div>
         {f.leadSource && <LeadSourceTag label={f.leadSource} isAdmin={showOwner} />}
         {f.currentNote && (
@@ -637,7 +638,9 @@ function FollowupCard({
           {f.customerName ?? "(no name)"}
         </Link>
         {f.currentRemark && (
-          <p className="text-xs text-slate-400 mt-0.5">Last: {f.currentRemark}</p>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Last: {f.currentRemark} {f.remarkByAdmin && <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-medium" title="This remark was saved by an admin">by Admin</span>}
+          </p>
         )}
         {f.currentNote && (
           <p className="text-xs text-slate-400 italic mt-0.5">&ldquo;{f.currentNote}&rdquo;</p>

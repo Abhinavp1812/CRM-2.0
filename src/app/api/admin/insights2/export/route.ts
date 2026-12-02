@@ -1,6 +1,6 @@
 import { auth } from "@/auth";
 import * as XLSX from "xlsx";
-import { loadInsights, parseFilters, applyFilters, NO_CAMPAIGN, type LeadFacts, type PayJourneyKey } from "@/lib/insights";
+import { loadInsights, parseFilters, applyFilters, NO_CAMPAIGN, NO_OWNER, ADMIN_CALLER, type LeadFacts, type PayJourneyKey } from "@/lib/insights";
 import { TREE, treeStats, flattenTree, findNode, conversionByCategory, nodeList, type TreeNode } from "@/lib/journeyTree";
 import { PAY_TREE, payTreeStats, payStatusComparison, recoveryStats, paySelect, payKeyTitle } from "@/lib/paymentTree";
 import { SEGMENTS, segmentInfo, isSegmentKey } from "@/lib/segments";
@@ -22,6 +22,7 @@ function customerRows(rows: LeadFacts[]): Row[] {
     City: r.city ?? "",
     Campaign: r.campaign === NO_CAMPAIGN ? "" : r.campaign,
     Agent: r.ownerName,
+    "Called by Admin": r.calledByAdmin ? "Yes" : "",
     "Category when first called": segmentInfo(r.segmentAtStart).label,
     "Category now": segmentInfo(r.segmentNow).label,
     "Where they are": journeyTitle.get(r.journey) ?? r.journey,
@@ -111,7 +112,7 @@ export async function GET(req: Request) {
   if (paynode) {
     if (paynode !== "report" && !payKeyTitle(paynode)) return new Response(JSON.stringify({ error: "Unknown box" }), { status: 400 });
     const payFilters = { ...parseFilters(raw), salon: [] };
-    const { leads: everyone } = await loadInsights();
+    const { leads: everyone } = await loadInsights({ callers: payFilters.owner });
     const leads = applyFilters(everyone, payFilters);
     const paysegParam = oneParam(raw.payseg);
     const payseg = isSegmentKey(paysegParam) ? paysegParam : null;
@@ -168,15 +169,30 @@ export async function GET(req: Request) {
   }
 
   const nodeKey = oneParam(raw.node) || "report";
-  const node = nodeKey === "report" ? null : findNode(nodeKey);
-  if (nodeKey !== "report" && !node) return new Response(JSON.stringify({ error: "Unknown node" }), { status: 400 });
+  const adminOnlyList = nodeKey === "admin_only";
+  const node = nodeKey === "report" || adminOnlyList ? null : findNode(nodeKey);
+  if (nodeKey !== "report" && !adminOnlyList && !node) return new Response(JSON.stringify({ error: "Unknown node" }), { status: 400 });
   const segParam = oneParam(raw.seg);
   const seg = isSegmentKey(segParam) ? segParam : null;
 
   const filters = { ...parseFilters(raw), salon: [] };
-  const { leads: all } = await loadInsights();
+  const { leads: all } = await loadInsights({ callers: filters.owner });
   const leads = applyFilters(all, filters);
   const wb = XLSX.utils.book_new();
+
+  // Picked agents' customers that an admin has called (same as the page's box).
+  if (adminOnlyList) {
+    const agentPicked = filters.owner.some((o) => o !== ADMIN_CALLER && o !== NO_OWNER) && !filters.owner.includes(ADMIN_CALLER);
+    const list = agentPicked ? leads.filter((l) => l.calledByAdmin && (!seg || l.segmentAtStart === seg)) : [];
+    addSheet(wb, "Called by Admin" + (seg ? " - " + segmentInfo(seg).label : ""), customerRows(list));
+    const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+    return new Response(buf as unknown as BodyInit, {
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": `attachment; filename="insights2-called-by-admin.xlsx"`,
+      },
+    });
+  }
 
   if (!node) {
     const stats = treeStats(leads);

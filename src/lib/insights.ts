@@ -32,6 +32,8 @@ export const NO_CAMPAIGN = "(no campaign)";
 export const NO_SALON = "(unknown salon)";
 export const NO_COUPON = "(no coupon)";
 export const NO_OWNER = "(unassigned)";
+/** Agent-filter value for "remarks saved by admins" (not an owner). */
+export const ADMIN_CALLER = "__admin__";
 
 // ---------- Outcomes: every lead is in exactly one ----------
 
@@ -107,6 +109,8 @@ export interface LeadFacts {
   joinedAt: Date;
   joinedDay: string;
   contacted: boolean;
+  /** An admin (or the super admin) has saved a remark / logged a call on this customer, ever. */
+  calledByAdmin: boolean;
   lastContactAt: Date | null;
   doNotContact: boolean;
 
@@ -235,8 +239,24 @@ export type ActLite = {
   note: string | null;
   leadTemperature: Temperature | null;
   createdAt: Date;
-  user: { name: string } | null;
+  /** Who saved it (null = the super admin). Left out in some tests. */
+  userId?: string | null;
+  user: { name: string; role?: string } | null;
 };
+
+/** Saved by an admin: the super admin (no user) or a user with the ADMIN role. */
+export const isAdminAct = (a: ActLite) => a.userId === null || a.user?.role === "ADMIN";
+
+/**
+ * Which calls count as "called". Every call counts - an admin's remark on an
+ * agent's customer still makes them "called" (the lists mark it "by Admin").
+ * Only when "Admin" is the ONLY pick does it count just admins' calls, to show
+ * the admins' own work. null = every call counts.
+ */
+export function callerFilterOf(owner: string[]): ((a: ActLite) => boolean) | null {
+  const onlyAdmin = owner.length > 0 && owner.every((o) => o === ADMIN_CALLER);
+  return onlyAdmin ? isAdminAct : null;
+}
 
 const isPaid = (b: BookingLite) =>
   (b.paymentStatus === "Success" || b.paymentStatus === "Partially Paid") && b.status !== "Cancelled";
@@ -381,6 +401,7 @@ export function buildLead(c: CustomerLite, bookings: BookingLite[], acts: ActLit
     joinedAt,
     joinedDay: dayKey(joinedAt),
     contacted: acts.length > 0,
+    calledByAdmin: acts.some(isAdminAct),
     lastContactAt: acts.length ? acts[acts.length - 1].createdAt : null,
     doNotContact: c.doNotContact,
     visits: visitDays.length,
@@ -422,7 +443,9 @@ export interface InsightsData {
   leads: LeadFacts[];
 }
 
-export async function loadInsights(): Promise<InsightsData> {
+/** `callers` = the Insights 2.0 Agent filter (see callerFilterOf). */
+export async function loadInsights(opts: { callers?: string[] } = {}): Promise<InsightsData> {
+  const keepAct = callerFilterOf(opts.callers ?? []);
   const now = new Date();
   const [customers, rawBookings, activities, regDates] = await Promise.all([
     prisma.customer.findMany({
@@ -464,7 +487,8 @@ export async function loadInsights(): Promise<InsightsData> {
         note: true,
         leadTemperature: true,
         createdAt: true,
-        user: { select: { name: true } },
+        userId: true,
+        user: { select: { name: true, role: true } },
       },
       orderBy: { createdAt: "asc" },
     }),
@@ -498,14 +522,18 @@ export async function loadInsights(): Promise<InsightsData> {
 
   const regBy = new Map(regDates.map((r) => [r.customerId, r._min.onboardingDate]));
 
-  const leads = customers.map((c) =>
-    buildLead(
+  const leads = customers.map((c) => {
+    const acts = actsBy.get(c.id) ?? [];
+    const lead = buildLead(
       { ...c, regDate: regBy.get(c.id) ?? null, registered: regBy.has(c.id) },
       bookingsBy.get(c.id) ?? [],
-      actsBy.get(c.id) ?? [],
+      keepAct ? acts.filter(keepAct) : acts,
       now
-    )
-  );
+    );
+    // Whether an admin ever called them - from ALL calls, whatever the filter.
+    lead.calledByAdmin = acts.some(isAdminAct);
+    return lead;
+  });
 
   return { now, leads };
 }
@@ -563,7 +591,7 @@ export function applyFilters(leads: LeadFacts[], f: InsightFilters, skip: (keyof
       (!to || l.joinedDay <= to) &&
       (!campaigns || campaigns.has(l.campaign)) &&
       (!salons || (l.firstSalon !== null && salons.has(l.firstSalon))) &&
-      (!owners || owners.has(l.ownerKey))
+      (!owners || owners.has(l.ownerKey) || (owners.has(ADMIN_CALLER) && l.calledByAdmin))
   );
 }
 

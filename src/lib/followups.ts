@@ -30,6 +30,8 @@ export interface FollowupRow {
   effectiveFollowupDate: Date;
   currentRemark: string | null;
   currentNote: string | null;
+  /** The latest remark was saved by an admin (shown to the agent as "by Admin"). */
+  remarkByAdmin: boolean;
   leadTemperature: "HOT" | "WARM" | "COLD" | null;
   lastContactedAt: Date | null;
   lastBookingDate: Date | null;
@@ -692,7 +694,13 @@ export async function getTodayFollowups(
   }
 
   const customerIds = followups.map((f) => f.customer.id);
-  const latestPaidByCustomer = await getLatestPaidBookingByCustomer(customerIds);
+  const contactIds = Array.from(new Set(followups.map((f) => f.lastContactedById).filter((x): x is string => !!x)));
+  const [latestPaidByCustomer, adminContacts] = await Promise.all([
+    getLatestPaidBookingByCustomer(customerIds),
+    contactIds.length ? prisma.user.findMany({ where: { id: { in: contactIds }, role: "ADMIN" }, select: { id: true } }) : Promise.resolve([]),
+  ]);
+  const adminIds = new Set(adminContacts.map((u) => u.id));
+  const byAdmin = (id: string | null) => !!id && (id === "super-admin" || adminIds.has(id));
 
   return followups.map((f) => {
     const fd = startOfDay(f.nextFollowupDate);
@@ -730,6 +738,7 @@ export async function getTodayFollowups(
       effectiveFollowupDate,
       currentRemark: f.currentRemark,
       currentNote: f.currentNote,
+      remarkByAdmin: byAdmin(f.lastContactedById),
       leadTemperature: f.leadTemperature,
       lastContactedAt: f.lastContactedAt,
       lastBookingDate: lastBooking?.bookingDate ?? lastBooking?.orderDate ?? null,
