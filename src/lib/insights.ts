@@ -117,6 +117,8 @@ export interface LeadFacts {
   revenue: number;
   firstPaidAt: Date | null;
   lastPaidAt: Date | null;
+  /** Every paid visit day (India, YYYY-MM-DD), oldest first - for the "booked from/to" filter. */
+  paidDays: string[];
   /** Median days between visits; null with fewer than 2 visits. */
   usualGapDays: number | null;
   daysSinceLast: number | null;
@@ -386,6 +388,7 @@ export function buildLead(c: CustomerLite, bookings: BookingLite[], acts: ActLit
     revenue: paid.reduce((s, b) => s + b.grandTotal, 0),
     firstPaidAt: first?.d ?? null,
     lastPaidAt: last?.d ?? null,
+    paidDays: visitDays,
     usualGapDays,
     daysSinceLast,
     firstSalon: first ? first.salon ?? NO_SALON : null,
@@ -513,12 +516,17 @@ export interface InsightFilters {
   /** YYYY-MM-DD, inclusive - matched against the day the lead joined. */
   from?: string;
   to?: string;
+  /** YYYY-MM-DD, inclusive - keeps leads with a PAID visit (Success / Partially Paid, not cancelled) in this range. */
+  bookedFrom?: string;
+  bookedTo?: string;
   /** Any of these campaigns (NO_CAMPAIGN for none). Empty = all. */
   campaign: string[];
   /** Salon of their first paid visit - any of these. Empty = all. */
   salon: string[];
   /** ownerId or NO_OWNER - any of these. Empty = all. */
   owner: string[];
+  /** Category today (registered / one / repeat / frequent) - any of these. Empty = all. */
+  category?: string[];
 }
 
 export function parseFilters(sp: SearchParamsRecord): InsightFilters {
@@ -526,9 +534,12 @@ export function parseFilters(sp: SearchParamsRecord): InsightFilters {
   return {
     from: date(oneParam(sp.from)),
     to: date(oneParam(sp.to)),
+    bookedFrom: date(oneParam(sp.bfrom)),
+    bookedTo: date(oneParam(sp.bto)),
     campaign: listParam(sp.campaign),
     salon: listParam(sp.salon),
     owner: listParam(sp.owner),
+    category: listParam(sp.cat),
   };
 }
 
@@ -540,8 +551,14 @@ export function applyFilters(leads: LeadFacts[], f: InsightFilters, skip: (keyof
   const owners = set("owner");
   const from = on("from") ? f.from : undefined;
   const to = on("to") ? f.to : undefined;
+  const bFrom = on("bookedFrom") ? f.bookedFrom : undefined;
+  const bTo = on("bookedTo") ? f.bookedTo : undefined;
+  const cats = on("category") && f.category?.length ? new Set(f.category) : null;
+  const bookedIn = (l: LeadFacts) => l.paidDays.some((d) => (!bFrom || d >= bFrom) && (!bTo || d <= bTo));
   return leads.filter(
     (l) =>
+      (!(bFrom || bTo) || bookedIn(l)) &&
+      (!cats || cats.has(l.segmentNow)) &&
       (!from || l.joinedDay >= from) &&
       (!to || l.joinedDay <= to) &&
       (!campaigns || campaigns.has(l.campaign)) &&

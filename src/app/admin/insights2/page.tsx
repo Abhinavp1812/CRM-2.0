@@ -69,7 +69,7 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
   const pTotalPages = Math.max(1, Math.ceil(pRows.length / PAGE_SIZE));
   const pPageRows = pRows.slice((ppage - 1) * PAGE_SIZE, ppage * PAGE_SIZE);
 
-  const fp = { from: filters.from, to: filters.to, campaign: filters.campaign, owner: filters.owner, cfrom: pFrom, cto: pTo };
+  const fp = { from: filters.from, to: filters.to, bfrom: filters.bookedFrom, bto: filters.bookedTo, cat: filters.category ?? [], campaign: filters.campaign, owner: filters.owner, cfrom: pFrom, cto: pTo };
   const periodHref = (key: string, s?: SegmentKey | null, pg?: number) =>
     "/admin/insights2" + buildQuery({ ...fp, pnode: key, pseg: s ?? undefined, ppage: pg && pg > 1 ? String(pg) : undefined }) + "#plist";
   const nodeHref = (key: string, s?: SegmentKey | null) => "/admin/insights2" + buildQuery({ ...fp, node: key, seg: s ?? undefined }) + "#list";
@@ -164,12 +164,21 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
       <form method="GET" action="/admin/insights2" className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 mb-5">
         <input type="hidden" name="cfrom" value={pFrom} />
         <input type="hidden" name="cto" value={pTo} />
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+        <div className="grid grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-3 items-end">
           <Field label="Joined from">
             <input type="date" name="from" defaultValue={filters.from ?? ""} className="w-full border rounded-lg px-2 py-1.5 text-sm" />
           </Field>
           <Field label="Joined to">
             <input type="date" name="to" defaultValue={filters.to ?? ""} className="w-full border rounded-lg px-2 py-1.5 text-sm" />
+          </Field>
+          <Field label="Booked from">
+            <input type="date" name="bfrom" defaultValue={filters.bookedFrom ?? ""} className="w-full border rounded-lg px-2 py-1.5 text-sm" />
+          </Field>
+          <Field label="Booked to">
+            <input type="date" name="bto" defaultValue={filters.bookedTo ?? ""} className="w-full border rounded-lg px-2 py-1.5 text-sm" />
+          </Field>
+          <Field label="Category (now)">
+            <MultiSelect name="cat" allLabel="All categories" selected={filters.category ?? []} options={SEGMENTS.map((s) => ({ value: s.key, label: s.label }))} />
           </Field>
           <Field label="Campaign">
             <MultiSelect name="campaign" allLabel="All campaigns" selected={filters.campaign} options={campaignOptions} />
@@ -196,7 +205,10 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
               </Link>
             );
           })}
-          <span className="text-slate-400 ml-1">&ldquo;Joined&rdquo; = the day they registered or first tried to book.</span>
+          <span className="text-slate-400 ml-1">
+            &ldquo;Joined&rdquo; = the day they registered or first tried to book. &ldquo;Booked&rdquo; = made a paid booking (Success / Partially Paid, not
+            cancelled) on any day in those dates. &ldquo;Category (now)&rdquo; = paid visits up to today.
+          </span>
         </div>
       </form>
 
@@ -478,6 +490,9 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
         <form method="GET" action="/admin/insights2#calls" className="flex flex-wrap items-end gap-3 mb-2">
           {filters.from && <input type="hidden" name="from" value={filters.from} />}
           {filters.to && <input type="hidden" name="to" value={filters.to} />}
+          {filters.bookedFrom && <input type="hidden" name="bfrom" value={filters.bookedFrom} />}
+          {filters.bookedTo && <input type="hidden" name="bto" value={filters.bookedTo} />}
+          {(filters.category ?? []).map((c) => <input key={"k" + c} type="hidden" name="cat" value={c} />)}
           {filters.campaign.map((c) => <input key={"c" + c} type="hidden" name="campaign" value={c} />)}
           {filters.owner.map((o) => <input key={"o" + o} type="hidden" name="owner" value={o} />)}
           <Field label="Called from">
