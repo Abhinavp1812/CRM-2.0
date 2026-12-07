@@ -1,6 +1,6 @@
 import { auth } from "@/auth";
 import * as XLSX from "xlsx";
-import { loadCallActivity, summarizeCalledCustomers, responseLabel } from "@/lib/callActivity";
+import { loadCallActivity, summarizeCalledCustomers, bookingsAfterCall, responseLabel } from "@/lib/callActivity";
 import { parseCallReportParams } from "@/lib/callReportParams";
 import { SEGMENTS, segmentInfo } from "@/lib/segments";
 import { searchParamsToRecord } from "@/lib/params";
@@ -69,6 +69,33 @@ export async function GET(req: Request) {
       "Remark by": c.remarkBy || "",
       "Latest note": c.note || "",
     }))
+  );
+  // Who booked after the call (the page's green box / list).
+  const bookedList = customers.filter((c) => c.response === "booked").sort((a, b) => (b.bookedOn?.getTime() ?? 0) - (a.bookedOn?.getTime() ?? 0));
+  const bookingInfo = await bookingsAfterCall(bookedList);
+  addSheet(
+    wb,
+    "Booked after the call",
+    bookedList.map((c) => {
+      const b = bookingInfo.get(c.id);
+      const on = b?.at ?? c.bookedOn;
+      return {
+        Customer: c.name || "",
+        Phone: c.phone,
+        City: c.city || "",
+        "Category (when first called)": segmentInfo(c.segment).label,
+        Owner: c.ownerName || "",
+        Campaign: c.campaign || "",
+        "First call": formatDateIN(c.firstAt),
+        "Last remark": c.remark || "",
+        "Remark by": c.remarkBy || "",
+        "Booked on": on ? formatDateIN(on) : "",
+        Salon: b?.salon || "",
+        Amount: b?.amount != null ? Math.round(b.amount) : "",
+        "Payment status": b?.paymentStatus || "",
+        "Paid bookings since call": b?.bookingsSince ?? "",
+      };
+    })
   );
   if (isAdmin) {
     // Calls per agent - each remark saved = 1 call (same rule as Team Stats).

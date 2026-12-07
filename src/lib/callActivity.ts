@@ -233,6 +233,58 @@ export function summarizeWithVisits(rows: ActivityRow[], visits: Map<string, str
   });
 }
 
+// ---------- The booking each "Booked after the call" customer made ----------
+
+export interface BookingAfterCall {
+  /** Their first paid visit on or after the first call (the one that makes them "booked"). */
+  at: Date;
+  salon: string | null;
+  amount: number | null;
+  paymentStatus: string | null;
+  /** Paid bookings from the first call day up to today. */
+  bookingsSince: number;
+}
+
+/** For the customers who booked after the call: the booking that counts (salon, amount) and how many since. */
+export async function bookingsAfterCall(customers: CalledCustomer[]): Promise<Map<string, BookingAfterCall>> {
+  const booked = customers.filter((c) => c.bookedOn);
+  const firstDay = new Map(booked.map((c) => [c.id, dayKey(c.firstAt)]));
+  const rows = await findManyChunked(booked.map((c) => c.id), (chunk) =>
+    prisma.booking.findMany({
+      where: { customerId: { in: chunk }, ...PAID },
+      select: {
+        customerId: true,
+        orderDate: true,
+        bookingDate: true,
+        salonNameSnapshot: true,
+        salon: { select: { name: true } },
+        grandTotal: true,
+        paymentStatus: true,
+      },
+    })
+  );
+  const out = new Map<string, BookingAfterCall>();
+  const sorted = rows
+    .map((b) => ({ ...b, d: b.orderDate ?? b.bookingDate }))
+    .filter((b): b is typeof b & { d: Date } => !!b.d && dayKey(b.d) >= (firstDay.get(b.customerId) ?? "9999"))
+    .sort((a, b) => a.d.getTime() - b.d.getTime());
+  for (const b of sorted) {
+    const cur = out.get(b.customerId);
+    if (cur) {
+      cur.bookingsSince++;
+      continue;
+    }
+    out.set(b.customerId, {
+      at: b.d,
+      salon: b.salon?.name ?? b.salonNameSnapshot ?? null,
+      amount: b.grandTotal == null ? null : Number(b.grandTotal),
+      paymentStatus: b.paymentStatus,
+      bookingsSince: 1,
+    });
+  }
+  return out;
+}
+
 /** Colour family for a response, so the tree reads at a glance. */
 export function responseTone(key: string): "good" | "bad" | "pipe" | "neutral" {
   if (key === "booked") return "good";

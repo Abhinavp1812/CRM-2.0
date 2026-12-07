@@ -5,7 +5,7 @@ import Layout from "@/components/Layout";
 import MultiSelect from "@/components/MultiSelect";
 import { LeadTemperatureBadge } from "@/components/StatusBadge";
 import { getAllUsersForFilter, getActiveRemarkOptions, getActiveLeadSources } from "@/lib/followups";
-import { loadCallActivity, summarizeCalledCustomers, responseLabel, ACTIVITY_KINDS, NO_CAMPAIGN_VALUE, type ActivityRow } from "@/lib/callActivity";
+import { loadCallActivity, summarizeCalledCustomers, bookingsAfterCall, responseLabel, ACTIVITY_KINDS, NO_CAMPAIGN_VALUE, type ActivityRow, type CalledCustomer, type BookingAfterCall } from "@/lib/callActivity";
 import { parseCallReportParams } from "@/lib/callReportParams";
 import { SEGMENTS, segmentInfo, type SegmentKey } from "@/lib/segments";
 import { formatDateIN, formatTimeIN, todayIsoIST } from "@/lib/formatDate";
@@ -40,7 +40,12 @@ export default async function DailyReportPage({ searchParams }: { searchParams: 
   const segSet = p.segments.length ? new Set(p.segments) : null;
   const rows = segSet ? allRows.filter((r) => segSet.has(r.segment)) : allRows;
   const customers = segSet ? customersAll.filter((c) => segSet.has(c.segment)) : customersAll;
-  const booked = customers.filter((c) => c.response === "booked").length;
+  const bookedList = customers.filter((c) => c.response === "booked");
+  const booked = bookedList.length;
+  // "Booked after the call" opens the list of those customers (view=booked).
+  const showBooked = oneParam(sp.view) === "booked";
+  const bookedRows = showBooked ? [...bookedList].sort((a, b) => (b.bookedOn?.getTime() ?? 0) - (a.bookedOn?.getTime() ?? 0)) : [];
+  const bookingInfo = showBooked ? await bookingsAfterCall(bookedRows) : new Map<string, BookingAfterCall>();
 
   // Calls per agent (who called) - a call = a remark saved, the same rule as Team
   // Stats and Insights 2.0 (lib/callCounts.ts). Follows every filter on the page.
@@ -70,8 +75,10 @@ export default async function DailyReportPage({ searchParams }: { searchParams: 
     remark: p.remarks,
     by: p.calledBy,
     campaign: p.campaigns,
+    view: showBooked ? "booked" : undefined,
   };
   const href = (patch: Partial<typeof base> & { page?: string }) => "/reports" + buildQuery({ ...base, ...patch });
+  const bookedHref = href({ view: showBooked ? undefined : "booked", page: undefined }) + (showBooked ? "" : "#booked");
   const exportHref = "/api/reports/daily/export" + buildQuery(base);
 
   const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
@@ -103,6 +110,7 @@ export default async function DailyReportPage({ searchParams }: { searchParams: 
 
       {/* ---------- Filters ---------- */}
       <form method="GET" action="/reports" className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 mb-5">
+        {showBooked && <input type="hidden" name="view" value="booked" />}
         <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3 items-end">
           <Field label="From">
             <input type="date" name="from" defaultValue={p.fromStr} max={today} className="w-full border rounded-lg px-2 py-1.5 text-sm" />
@@ -191,11 +199,19 @@ export default async function DailyReportPage({ searchParams }: { searchParams: 
             />
           );
         })}
-        <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50 p-3 shadow-sm">
+        <Link
+          href={bookedHref}
+          className={
+            "rounded-xl border-2 p-3 shadow-sm transition block " +
+            (showBooked ? "border-emerald-500 bg-emerald-50 ring-2 ring-emerald-200" : "border-emerald-200 bg-emerald-50 hover:border-emerald-400")
+          }
+        >
           <p className="text-xs font-semibold text-emerald-800">Booked after the call</p>
           <p className="text-2xl font-bold text-emerald-700 mt-1">{num(booked)}</p>
-          <p className="text-[11px] text-emerald-700/70">{pct(booked, customers.length)}% of customers called{segSet ? " (selected categories)" : ""}</p>
-        </div>
+          <p className="text-[11px] text-emerald-700/70">
+            {pct(booked, customers.length)}% of customers called{segSet ? " (selected categories)" : ""} · {showBooked ? "hide list" : "click to see who"}
+          </p>
+        </Link>
       </div>
 
       {/* ---------- Calls by agent (admin) ---------- */}
@@ -291,8 +307,10 @@ export default async function DailyReportPage({ searchParams }: { searchParams: 
                       <td className="px-2 py-2">
                         {linkable ? (
                           <Link href={href({ remark: [r.slice(7)], page: undefined })} className="text-blue-700 hover:underline">{label}</Link>
+                        ) : r === "booked" ? (
+                          <Link href={href({ view: "booked", page: undefined }) + "#booked"} className="font-semibold text-emerald-700 hover:underline">{label}</Link>
                         ) : (
-                          <span className={r === "booked" ? "font-semibold text-emerald-700" : "text-slate-600"}>{label}</span>
+                          <span className="text-slate-600">{label}</span>
                         )}
                       </td>
                       {SEGMENTS.filter((s) => !segSet || segSet.has(s.key)).map((s) => {
@@ -320,6 +338,9 @@ export default async function DailyReportPage({ searchParams }: { searchParams: 
           </div>
         </div>
       )}
+
+      {/* ---------- Who booked after the call ---------- */}
+      {showBooked && <BookedTable rows={bookedRows} info={bookingInfo} isAdmin={isAdmin} closeHref={href({ view: undefined, page: undefined })} rangeText={rangeText} />}
 
       {/* ---------- Activity log ---------- */}
       <p className="text-sm text-gray-600 mb-2">
@@ -355,6 +376,93 @@ export default async function DailyReportPage({ searchParams }: { searchParams: 
 
 function countOf(customers: { response: string }[], r: string) {
   return customers.filter((c) => c.response === r).length;
+}
+
+function BookedTable({
+  rows,
+  info,
+  isAdmin,
+  closeHref,
+  rangeText,
+}: {
+  rows: CalledCustomer[];
+  info: Map<string, BookingAfterCall>;
+  isAdmin: boolean;
+  closeHref: string;
+  rangeText: string;
+}) {
+  // Whole India calendar days between the first call and the booking.
+  const ist = (d: Date) => Date.parse(new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10));
+  const days = (a: Date, b: Date) => Math.max(0, Math.round((ist(b) - ist(a)) / DAY));
+  return (
+    <div id="booked" className="bg-white rounded-xl border border-emerald-200 shadow-sm p-4 mb-5 scroll-mt-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+        <h2 className="font-semibold text-gray-900 text-sm">
+          Booked after the call · {rangeText}: <span className="text-emerald-700">{num(rows.length)} customer{rows.length === 1 ? "" : "s"}</span>
+        </h2>
+        <div className="flex items-center gap-3">
+          <p className="text-[11px] text-slate-500">Called in these dates and made a paid booking on or after the day of their first call (up to today). Follows the filters above.</p>
+          <Link href={closeHref} className="text-xs text-slate-500 hover:text-slate-800 whitespace-nowrap">Close ✕</Link>
+        </div>
+      </div>
+      {rows.length === 0 ? (
+        <p className="text-sm text-slate-500 py-4 text-center">Nobody called in these dates has booked yet.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[860px]">
+            <thead>
+              <tr className="text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500 border-b">
+                <th className="px-2 py-2">#</th>
+                <th className="px-2 py-2">Customer</th>
+                <th className="px-2 py-2">Phone</th>
+                <th className="px-2 py-2" title="Category on the day of their first call">Category</th>
+                {isAdmin && <th className="px-2 py-2">Owner</th>}
+                <th className="px-2 py-2">First call</th>
+                <th className="px-2 py-2">Last remark (by)</th>
+                <th className="px-2 py-2">Booked on</th>
+                <th className="px-2 py-2">Salon</th>
+                <th className="px-2 py-2 text-right">Amount</th>
+                <th className="px-2 py-2 text-right" title="Paid bookings since the first call">Bookings</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {rows.map((c, i) => {
+                const b = info.get(c.id);
+                const on = b?.at ?? c.bookedOn;
+                return (
+                  <tr key={c.id} className="hover:bg-emerald-50/40 align-top">
+                    <td className="px-2 py-2 text-xs text-slate-400">{i + 1}</td>
+                    <td className="px-2 py-2 font-medium text-gray-900">
+                      <Link href={"/customers/" + c.id} className="hover:text-blue-700">{c.name || "(no name)"}</Link>
+                      {c.city && <div className="text-xs text-slate-400 font-normal">{c.city}</div>}
+                    </td>
+                    <td className="px-2 py-2 font-mono text-gray-700 whitespace-nowrap">{c.phone}</td>
+                    <td className="px-2 py-2"><SegTag k={c.segment} visits={-1} /></td>
+                    {isAdmin && <td className="px-2 py-2 text-gray-500">{c.ownerName || "-"}</td>}
+                    <td className="px-2 py-2 text-gray-600 whitespace-nowrap">{formatDateIN(c.firstAt)}</td>
+                    <td className="px-2 py-2 text-gray-700">
+                      {c.remark || "-"}
+                      {c.remarkBy && <div className="text-xs text-slate-400">by {c.remarkBy}</div>}
+                    </td>
+                    <td className="px-2 py-2 whitespace-nowrap font-medium text-emerald-700">
+                      {on ? formatDateIN(on) : "-"}
+                      {on && <div className="text-xs text-slate-400 font-normal">{days(c.firstAt, on) === 0 ? "same day" : `${days(c.firstAt, on)} day${days(c.firstAt, on) === 1 ? "" : "s"} after`}</div>}
+                    </td>
+                    <td className="px-2 py-2 text-gray-600">{b?.salon || "-"}</td>
+                    <td className="px-2 py-2 text-right text-gray-900 whitespace-nowrap">
+                      {b?.amount != null ? "₹" + num(Math.round(b.amount)) : "-"}
+                      {b?.paymentStatus === "Partially Paid" && <div className="text-[10px] text-amber-600">partly paid</div>}
+                    </td>
+                    <td className="px-2 py-2 text-right text-gray-600">{b ? num(b.bookingsSince) : "-"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -398,7 +506,7 @@ function SummaryCard({
 function SegTag({ k, visits }: { k: SegmentKey; visits: number }) {
   const s = segmentInfo(k);
   return (
-    <span className={"inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap " + s.badge} title={`${visits} paid visit${visits === 1 ? "" : "s"} before this day`}>
+    <span className={"inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap " + s.badge} title={visits < 0 ? s.label : `${visits} paid visit${visits === 1 ? "" : "s"} before this day`}>
       <span className={"w-1.5 h-1.5 rounded-full " + s.dot} />
       {s.short}
     </span>
