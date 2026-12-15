@@ -28,7 +28,8 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         }
 
         const user = await prisma.user.findUnique({ where: { email } });
-        if (!user || !user.isActive) return null;
+        // Removed agents keep isActive = true and only get deletedAt, so check both.
+        if (!user || !user.isActive || user.deletedAt) return null;
 
         const ok = await bcrypt.compare(password, user.passwordHash);
         if (!ok) return null;
