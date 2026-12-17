@@ -148,6 +148,8 @@ export interface LeadFacts {
   /** Separate days the team called / left a remark. */
   contactDays: number;
   firstContactAt: Date | null;
+  /** Day (India, YYYY-MM-DD) of the second separate day we called; null if fewer than 2. */
+  secondContactDay: string | null;
   /** First paid visit on or after the day of our first call. */
   convertedAt: Date | null;
   journey: JourneyKey;
@@ -426,6 +428,7 @@ export function buildLead(c: CustomerLite, bookings: BookingLite[], acts: ActLit
     segmentAtStart,
     contactDays: contactDayKeys.length,
     firstContactAt: acts[0]?.createdAt ?? null,
+    secondContactDay: secondContactDay ?? null,
     convertedAt: convertDay ? new Date(Date.parse(convertDay)) : null,
     journey,
     orderStats,

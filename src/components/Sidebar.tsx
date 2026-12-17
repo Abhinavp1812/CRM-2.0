@@ -22,7 +22,7 @@ import {
   DocumentArrowDownIcon,
   CalendarDaysIcon,
   TagIcon,
-  LightBulbIcon,
+  PhoneIcon,
   ShareIcon,
   ChatBubbleLeftRightIcon,
 } from "@heroicons/react/24/outline";
@@ -93,7 +93,7 @@ export default function Sidebar() {
     { label: "Data Sync", href: "/admin/imports", icon: ArrowPathIcon },
     { label: "Closed", href: "/admin/closed-followups", icon: NoSymbolIcon },
     { label: "Team Stats", href: "/admin/stats", icon: ChartBarIcon },
-    { label: "Insights", href: "/admin/insights", icon: LightBulbIcon },
+    { label: "Calls Insights", href: "/admin/calls-insights", icon: PhoneIcon },
     { label: "Insights 2.0", href: "/admin/insights2", icon: ShareIcon },
     { label: "Tracker", href: "/admin/tracker", icon: CalendarDaysIcon },
     { label: "Agent Reports", href: "/admin/reports", icon: DocumentArrowDownIcon },

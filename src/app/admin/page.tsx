@@ -14,7 +14,7 @@ import {
   DocumentArrowDownIcon,
   CalendarDaysIcon,
   TagIcon,
-  LightBulbIcon,
+  PhoneIcon,
   ShareIcon,
   ChatBubbleLeftRightIcon,
 } from "@heroicons/react/24/outline";
@@ -67,11 +67,11 @@ export default async function AdminPage() {
           description="Weekly and monthly team activity reports, downloadable as Excel"
         />
         <AdminTile
-          href="/admin/insights"
-          icon={LightBulbIcon}
+          href="/admin/calls-insights"
+          icon={PhoneIcon}
           color="amber"
-          title="Insights"
-          description="Why customers stop booking - regulars who went quiet, failed payments, salon and coupon return rates"
+          title="Calls Insights"
+          description="Calls and remarks over 3, 6, 9 months and 1 year by category - called, left, booked after the call, not interested"
         />
         <AdminTile
           href="/admin/whatsapp"

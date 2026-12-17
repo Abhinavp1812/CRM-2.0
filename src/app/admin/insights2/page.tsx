@@ -11,7 +11,8 @@ import { formatDateIN, formatTimeIN, todayIsoIST } from "@/lib/formatDate";
 import { periodRange, loadPeriodCalls, periodTree, periodSelect, agentSummary, type CallEntry } from "@/lib/periodTree";
 import { PAY_TREE, payTreeStats, payStatusComparison, recoveryStats, paySelect, payKeyTitle } from "@/lib/paymentTree";
 import { PAY_STATUSES } from "@/lib/insights";
-import { countPaidOrders } from "@/lib/bookingRows";
+import { countPaidOrders, loadOrders, type OrderRow } from "@/lib/bookingRows";
+import { BOOKING_TREE, bookingTreeStats, findBookingNode } from "@/lib/bookingTree";
 import styles from "./tree.module.css";
 
 export const dynamic = "force-dynamic";
@@ -110,6 +111,20 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
   const payPageRows = payRows.slice((paypage - 1) * PAGE_SIZE, paypage * PAGE_SIZE);
   const payHref = (key: string, s?: SegmentKey | null, pg?: number) =>
     "/admin/insights2" + buildQuery({ ...fp, paynode: key, payseg: s ?? undefined, paypage: pg && pg > 1 ? String(pg) : undefined }) + "#paylist";
+
+  // Bookings tree: the same idea, counting paid orders instead of customers.
+  const bookStats = bookingTreeStats(leads, filters);
+  const bKeyParam = oneParam(raw.bnode);
+  const bFound = bKeyParam ? findBookingNode(bKeyParam) : null;
+  const bsegParam = oneParam(raw.bseg);
+  const bseg: SegmentKey | null = isSegmentKey(bsegParam) ? bsegParam : null;
+  const bpage = Math.max(1, parseInt(oneParam(raw.bpage) || "1", 10) || 1);
+  const bAll = bFound ? (await loadOrders(allLeads, filters)).filter((o) => o.path && bFound.node.leaves.includes(o.path)) : [];
+  const bRows = bseg ? bAll.filter((o) => o.lead.segmentAtStart === bseg) : bAll;
+  const bTotalPages = Math.max(1, Math.ceil(bRows.length / PAGE_SIZE));
+  const bPageRows = bRows.slice((bpage - 1) * PAGE_SIZE, bpage * PAGE_SIZE);
+  const bookHref = (key: string, s?: SegmentKey | null, pg?: number) =>
+    "/admin/insights2" + buildQuery({ ...fp, bnode: key, bseg: s ?? undefined, bpage: pg && pg > 1 ? String(pg) : undefined }) + "#blist";
 
   // Filter options come from every customer, so a choice never disappears.
   const countBy = (xs: string[]) => {
@@ -304,6 +319,80 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
             <TreeBranch node={TREE} parentTotal={null} stats={stats} selectedKey={selected?.key ?? null} hrefFor={(k) => nodeHref(k)} />
           </ul>
         </div>
+      </div>
+
+      {/* ---------- Bookings tree ---------- */}
+      <div id="bookings" className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5 mb-6 scroll-mt-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+          <div>
+            <h2 className="font-semibold text-gray-900">Paid bookings decision tree</h2>
+            <p className="text-xs text-slate-500 mt-1 max-w-3xl">
+              Counts bookings, not customers: every paid order (Success / Partially Paid, not cancelled) ends in exactly one box on the right. A booking made
+              on the same day as a call counts as after it. Percentages are of the box on the left. Click a box to see those bookings.
+            </p>
+          </div>
+          <a href={exportHref({ bnode: "all" })} download className="px-2.5 h-7 inline-flex items-center rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-xs font-medium">
+            Download Excel
+          </a>
+        </div>
+        <div className="overflow-x-auto pb-2">
+          <ul className={styles.root} style={{ ["--line" as string]: "#cbd5e1" }}>
+            <TreeBranch node={BOOKING_TREE} parentTotal={null} stats={bookStats} selectedKey={bFound?.node.key ?? null} hrefFor={(k) => bookHref(k)} />
+          </ul>
+        </div>
+
+        {bFound && (
+          <div id="blist" className="scroll-mt-4 mt-5 border-t pt-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+              <div>
+                <h3 className="text-base font-semibold text-gray-900">
+                  {bFound.node.title}{" "}
+                  <span className="text-slate-400 font-normal">
+                    ({num(bRows.length)} bookings · {num(new Set(bRows.map((o) => o.lead.id)).size)} customers)
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {bFound.parent ? bFound.parent.title + " → " : ""}
+                  {bFound.node.help}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <a href={exportHref({ bnode: bFound.node.key, bseg: bseg ?? undefined })} download className="px-3 h-8 inline-flex items-center rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-xs font-medium">
+                  Download this list (Excel)
+                </a>
+                <Link href={filterHref({}) + "#bookings"} className="px-3 h-8 inline-flex items-center rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 text-xs font-medium">
+                  Close
+                </Link>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 mb-3">
+              <SegChip href={bookHref(bFound.node.key, null)} active={!bseg} label="All categories" count={bAll.length} />
+              {SEGMENTS.map((s) => (
+                <SegChip key={s.key} href={bookHref(bFound.node.key, s.key)} active={bseg === s.key} label={s.label} count={bookStats.get(bFound.node.key)!.bySegment[s.key]} dot={s.dot} />
+              ))}
+            </div>
+            <BookingTable rows={bPageRows} />
+            {bTotalPages > 1 && (
+              <div className="flex items-center justify-between mt-4 px-1">
+                <p className="text-sm text-gray-600">Page {bpage} of {bTotalPages}</p>
+                <div className="flex gap-2">
+                  <Link
+                    href={bookHref(bFound.node.key, bseg, Math.max(1, bpage - 1))}
+                    className={"px-3 h-9 inline-flex items-center rounded text-sm " + (bpage === 1 ? "bg-gray-100 text-gray-400 pointer-events-none" : "bg-white border hover:bg-gray-50 text-gray-700")}
+                  >
+                    Previous
+                  </Link>
+                  <Link
+                    href={bookHref(bFound.node.key, bseg, Math.min(bTotalPages, bpage + 1))}
+                    className={"px-3 h-9 inline-flex items-center rounded text-sm " + (bpage === bTotalPages ? "bg-gray-100 text-gray-400 pointer-events-none" : "bg-white border hover:bg-gray-50 text-gray-700")}
+                  >
+                    Next
+                  </Link>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ---------- Conversion by category ---------- */}
@@ -933,6 +1022,53 @@ function ByAdmin() {
     <span className="ml-1.5 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-medium align-middle" title="An admin has called this customer (saved a remark)">
       by Admin
     </span>
+  );
+}
+
+function BookingTable({ rows }: { rows: OrderRow[] }) {
+  if (rows.length === 0) return <div className="bg-slate-50 rounded-lg p-8 text-center text-gray-600">No bookings here.</div>;
+  return (
+    <div className="rounded-lg border border-gray-200 overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead className="bg-gray-50 border-b">
+          <tr className="text-left text-xs font-medium text-gray-700 uppercase">
+            <th className="px-3 py-3">Order date</th>
+            <th className="px-3 py-3">Customer</th>
+            <th className="px-3 py-3">Phone</th>
+            <th className="px-3 py-3">Salon</th>
+            <th className="px-3 py-3 text-right">Amount</th>
+            <th className="px-3 py-3">Payment</th>
+            <th className="px-3 py-3">First called</th>
+            <th className="px-3 py-3">Category</th>
+            <th className="px-3 py-3">Agent</th>
+            <th className="px-3 py-3">Order No.</th>
+            <th className="px-3 py-3"></th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100">
+          {rows.map(({ b, d, lead, salon }) => (
+            <tr key={b.id} className="hover:bg-gray-50 align-top">
+              <td className="px-3 py-3 text-gray-700 whitespace-nowrap">{d ? formatDateIN(d) : "-"}</td>
+              <td className="px-3 py-3 font-medium text-gray-900">
+                {lead.name ?? "(no name)"}
+                {lead.calledByAdmin && <ByAdmin />}
+              </td>
+              <td className="px-3 py-3 font-mono text-gray-700 whitespace-nowrap">{lead.phone}</td>
+              <td className="px-3 py-3 text-gray-600">{salon || "-"}</td>
+              <td className="px-3 py-3 text-right text-gray-900 whitespace-nowrap">{b.grandTotal === null ? "-" : rupees(Number(b.grandTotal))}</td>
+              <td className="px-3 py-3 text-gray-700 whitespace-nowrap">{b.paymentStatus ?? "-"}</td>
+              <td className="px-3 py-3 text-gray-700 whitespace-nowrap">{lead.firstContactAt ? formatDateIN(lead.firstContactAt) : "-"}</td>
+              <td className="px-3 py-3"><SegBadge k={lead.segmentAtStart} /></td>
+              <td className="px-3 py-3 text-gray-600">{lead.ownerName}</td>
+              <td className="px-3 py-3 font-mono text-xs text-slate-500">{b.orderNo ?? "-"}</td>
+              <td className="px-3 py-3">
+                <Link href={"/customers/" + lead.id} className="text-blue-600 hover:underline text-xs">Open</Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

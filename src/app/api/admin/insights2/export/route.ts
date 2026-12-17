@@ -1,13 +1,14 @@
 import { auth } from "@/auth";
 import * as XLSX from "xlsx";
-import { loadInsights, parseFilters, applyFilters, NO_CAMPAIGN, NO_OWNER, ADMIN_CALLER, type LeadFacts, type PayJourneyKey } from "@/lib/insights";
+import { loadInsights, parseFilters, applyFilters, NO_CAMPAIGN, NO_OWNER, ADMIN_CALLER, type InsightFilters, type LeadFacts, type PayJourneyKey } from "@/lib/insights";
 import { TREE, treeStats, flattenTree, findNode, conversionByCategory, nodeList, type TreeNode } from "@/lib/journeyTree";
 import { PAY_TREE, payTreeStats, payStatusComparison, recoveryStats, paySelect, payKeyTitle } from "@/lib/paymentTree";
 import { SEGMENTS, segmentInfo, isSegmentKey } from "@/lib/segments";
 import { oneParam, searchParamsToRecord } from "@/lib/params";
 import { formatDateIN, formatTimeIN, todayIsoIST } from "@/lib/formatDate";
 import { periodRange, loadPeriodCalls, periodTree, periodSelect } from "@/lib/periodTree";
-import { loadBookingRows } from "@/lib/bookingRows";
+import { loadOrders, orderExcelRows, type OrderRow } from "@/lib/bookingRows";
+import { BOOKING_NODES, bookingTreeStats, findBookingNode } from "@/lib/bookingTree";
 
 export const maxDuration = 60;
 
@@ -108,6 +109,28 @@ export async function GET(req: Request) {
     });
   }
 
+  // Bookings tree download: the tree and its bookings, or one box.
+  const bnode = oneParam(raw.bnode);
+  if (bnode) {
+    const found = findBookingNode(bnode);
+    if (!found) return new Response(JSON.stringify({ error: "Unknown box" }), { status: 400 });
+    const bFilters = { ...parseFilters(raw), salon: [] };
+    const { leads: everyone } = await loadInsights({ callers: bFilters.owner });
+    const bsegParam = oneParam(raw.bseg);
+    const bseg = isSegmentKey(bsegParam) ? bsegParam : null;
+    const wb = XLSX.utils.book_new();
+    const orders = await loadOrders(everyone, bFilters);
+    if (bnode === "all" && !bseg) addSheet(wb, "Bookings tree", bookingTreeRows(applyFilters(everyone, bFilters), bFilters));
+    addSheet(wb, found.node.title + (bseg ? " - " + segmentInfo(bseg).label : ""), orderExcelRows(ordersIn(orders, found.node.leaves, bseg)));
+    const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+    return new Response(buf as unknown as BodyInit, {
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": `attachment; filename="bookings-${bnode}-${todayIsoIST()}.xlsx"`,
+      },
+    });
+  }
+
   // Payments section download.
   const paynode = oneParam(raw.paynode);
   if (paynode) {
@@ -197,7 +220,7 @@ export async function GET(req: Request) {
   }
 
   if (bookingsOnly) {
-    addSheet(wb, "All bookings", await loadBookingRows(all, filters));
+    addSheet(wb, "All bookings", orderExcelRows(await loadOrders(all, filters)));
   } else if (!node) {
     const stats = treeStats(leads);
     addSheet(
@@ -231,7 +254,8 @@ export async function GET(req: Request) {
       }))
     );
     addSheet(wb, "All customers", customerRows(nodeList(leads, TREE, null)));
-    addSheet(wb, "All bookings", await loadBookingRows(all, filters));
+    addSheet(wb, "Bookings tree", bookingTreeRows(leads, filters));
+    addSheet(wb, "All bookings", orderExcelRows(await loadOrders(all, filters)));
   } else {
     addSheet(wb, node.title + (seg ? " - " + segmentInfo(seg).label : ""), customerRows(nodeList(leads, node, seg)));
   }
@@ -243,6 +267,25 @@ export async function GET(req: Request) {
       "Content-Disposition": `attachment; filename="insights2-${nodeKey}-${todayIsoIST()}.xlsx"`,
     },
   });
+}
+
+function bookingTreeRows(leads: LeadFacts[], f: InsightFilters): Row[] {
+  const stats = bookingTreeStats(leads, f);
+  return BOOKING_NODES.map(({ node: n, depth, parent }) => {
+    const s = stats.get(n.key)!;
+    return {
+      Box: "    ".repeat(depth) + n.title,
+      "Paid bookings": s.total,
+      "% of box above": parent ? pct(s.total, stats.get(parent.key)!.total) : 100,
+      ...Object.fromEntries(SEGMENTS.map((x) => [x.label, s.bySegment[x.key]])),
+      Meaning: n.help,
+    };
+  });
+}
+
+/** Paid orders in a bookings-tree box, optionally one category. */
+function ordersIn(orders: OrderRow[], leaves: string[], seg: string | null) {
+  return orders.filter((o) => o.path && leaves.includes(o.path) && (!seg || o.lead.segmentAtStart === seg));
 }
 
 function flattenPay(node: TreeNode<PayJourneyKey>, depth = 0, parent: TreeNode<PayJourneyKey> | null = null): { node: TreeNode<PayJourneyKey>; depth: number; parent: TreeNode<PayJourneyKey> | null }[] {

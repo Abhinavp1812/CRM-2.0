@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { applyFilters, dayKey, payStatusOf, NO_CAMPAIGN, type InsightFilters, type LeadFacts } from "@/lib/insights";
 import { segmentInfo } from "@/lib/segments";
+import { bookingPathOf, findBookingNode, type BookingPathKey } from "@/lib/bookingTree";
 import { formatDateIN } from "@/lib/formatDate";
 
 // Every order behind Insights 2.0: the "Paid bookings" box and the "All bookings" sheet.
@@ -15,11 +16,11 @@ export function countPaidOrders(leads: LeadFacts[], f: InsightFilters): number {
 }
 
 /**
- * One row per order - every payment status, so it can be matched against the
- * booking dump. The "Booked from / to" dates pick orders by order date; all other
- * filters pick the customers. "Paid booking" = Yes adds up to countPaidOrders.
+ * Every order behind the filters, newest first - all payment statuses. The
+ * "Booked from / to" dates pick orders by order date; all other filters pick
+ * the customers.
  */
-export async function loadBookingRows(allLeads: LeadFacts[], f: InsightFilters): Promise<Record<string, string | number>[]> {
+export async function loadOrders(allLeads: LeadFacts[], f: InsightFilters) {
   const leadById = new Map(applyFilters(allLeads, f, ["bookedFrom", "bookedTo"]).map((l) => [l.id, l]));
   const bookings = await prisma.booking.findMany({
     where: { customer: { deletedAt: null } },
@@ -33,14 +34,23 @@ export async function loadBookingRows(allLeads: LeadFacts[], f: InsightFilters):
     if (!lead) return [];
     // An order with no date can't be inside a date range.
     if ((f.bookedFrom || f.bookedTo) && (!d || !inBookedDates(dayKey(d), f))) return [];
-    return [{ b, d, lead }];
+    const pay = payStatusOf(b);
+    const paid = pay === "success" || pay === "partial";
+    /** Box in the bookings tree; only paid orders with a date have one. */
+    const path: BookingPathKey | null = paid && d ? bookingPathOf(lead, dayKey(d)) : null;
+    return [{ b, d, lead, paid, path, salon: b.salonNameSnapshot ?? b.salon?.name ?? "" }];
   });
   picked.sort((x, y) => (y.d?.getTime() ?? 0) - (x.d?.getTime() ?? 0) || (y.b.orderNo ?? "").localeCompare(x.b.orderNo ?? ""));
+  return picked;
+}
 
+export type OrderRow = Awaited<ReturnType<typeof loadOrders>>[number];
+
+/** Excel rows, one per order. "Paid booking" = Yes adds up to countPaidOrders. */
+export function orderExcelRows(orders: OrderRow[]): Record<string, string | number>[] {
   const amount = (v: unknown) => (v === null || v === undefined ? "" : Number(v));
 
-  return picked.map(({ b, d, lead }) => {
-    const pay = payStatusOf(b);
+  return orders.map(({ b, d, lead, paid, path, salon }) => {
     return {
       "Order No.": b.orderNo ?? "",
       "Order date": d ? formatDateIN(d) : "",
@@ -48,10 +58,12 @@ export async function loadBookingRows(allLeads: LeadFacts[], f: InsightFilters):
       "Booking time": b.bookingTime ?? "",
       Status: b.status ?? "",
       "Payment status": b.paymentStatus ?? "",
-      "Paid booking": pay === "success" || pay === "partial" ? "Yes" : "No",
+      "Paid booking": paid ? "Yes" : "No",
+      "Bookings tree box": path ? findBookingNode(path)!.node.title : "",
+      "First called": lead.firstContactAt ? formatDateIN(lead.firstContactAt) : "",
       Customer: lead.name ?? "",
       Phone: lead.phone,
-      Salon: b.salonNameSnapshot ?? b.salon?.name ?? "",
+      Salon: salon,
       "Salon Id": b.salon?.externalId ?? "",
       "Salon phone": b.salon?.phone ?? "",
       City: b.city ?? "",
