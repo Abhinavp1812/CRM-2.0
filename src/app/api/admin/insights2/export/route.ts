@@ -7,6 +7,7 @@ import { SEGMENTS, segmentInfo, isSegmentKey } from "@/lib/segments";
 import { oneParam, searchParamsToRecord } from "@/lib/params";
 import { formatDateIN, formatTimeIN, todayIsoIST } from "@/lib/formatDate";
 import { periodRange, loadPeriodCalls, periodTree, periodSelect } from "@/lib/periodTree";
+import { loadBookingRows } from "@/lib/bookingRows";
 
 export const maxDuration = 60;
 
@@ -42,7 +43,7 @@ function customerRows(rows: LeadFacts[]): Row[] {
 }
 
 function addSheet(wb: XLSX.WorkBook, name: string, rows: Row[]) {
-  const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Note: "No customers" }]);
+  const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Note: "Nothing for these filters" }]);
   ws["!cols"] = Object.keys(rows[0] ?? { Note: "" }).map((h) => ({ wch: Math.max(12, Math.min(40, h.length + 4)) }));
   XLSX.utils.book_append_sheet(wb, ws, name.replace(/[\\/?*[\]:]/g, " ").slice(0, 31));
 }
@@ -170,8 +171,9 @@ export async function GET(req: Request) {
 
   const nodeKey = oneParam(raw.node) || "report";
   const adminOnlyList = nodeKey === "admin_only";
-  const node = nodeKey === "report" || adminOnlyList ? null : findNode(nodeKey);
-  if (nodeKey !== "report" && !adminOnlyList && !node) return new Response(JSON.stringify({ error: "Unknown node" }), { status: 400 });
+  const bookingsOnly = nodeKey === "bookings"; // the "Paid bookings" box
+  const node = nodeKey === "report" || bookingsOnly || adminOnlyList ? null : findNode(nodeKey);
+  if (nodeKey !== "report" && !bookingsOnly && !adminOnlyList && !node) return new Response(JSON.stringify({ error: "Unknown node" }), { status: 400 });
   const segParam = oneParam(raw.seg);
   const seg = isSegmentKey(segParam) ? segParam : null;
 
@@ -194,7 +196,9 @@ export async function GET(req: Request) {
     });
   }
 
-  if (!node) {
+  if (bookingsOnly) {
+    addSheet(wb, "All bookings", await loadBookingRows(all, filters));
+  } else if (!node) {
     const stats = treeStats(leads);
     addSheet(
       wb,
@@ -227,6 +231,7 @@ export async function GET(req: Request) {
       }))
     );
     addSheet(wb, "All customers", customerRows(nodeList(leads, TREE, null)));
+    addSheet(wb, "All bookings", await loadBookingRows(all, filters));
   } else {
     addSheet(wb, node.title + (seg ? " - " + segmentInfo(seg).label : ""), customerRows(nodeList(leads, node, seg)));
   }

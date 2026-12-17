@@ -11,6 +11,7 @@ import { formatDateIN, formatTimeIN, todayIsoIST } from "@/lib/formatDate";
 import { periodRange, loadPeriodCalls, periodTree, periodSelect, agentSummary, type CallEntry } from "@/lib/periodTree";
 import { PAY_TREE, payTreeStats, payStatusComparison, recoveryStats, paySelect, payKeyTitle } from "@/lib/paymentTree";
 import { PAY_STATUSES } from "@/lib/insights";
+import { countPaidOrders } from "@/lib/bookingRows";
 import styles from "./tree.module.css";
 
 export const dynamic = "force-dynamic";
@@ -135,6 +136,7 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
 
   // Headline: where everyone stands now.
   const total = st("all").total;
+  const paidBookings = countPaidOrders(leads, filters);
   const called = st("called").total;
   const converted = st("first_converted").total + st("later_converted").total;
   const closed = st("first_closed").total + st("later_closed").total;
@@ -234,7 +236,8 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
           <span className="text-slate-400 ml-1">
             &ldquo;Agent&rdquo; = the customer&apos;s owner. Customers an admin called are marked &ldquo;by Admin&rdquo;; pick &ldquo;Admin&rdquo; to see only the
             admins&apos; own calls. &ldquo;Joined&rdquo; = the day they registered or first tried to book. &ldquo;Booked&rdquo; = made a paid booking (Success / Partially Paid, not
-            cancelled) on any day in those dates. &ldquo;Category (now)&rdquo; = paid visits up to today.
+            cancelled) on any day in those dates. &ldquo;Category (now)&rdquo; = paid visits up to today. &ldquo;Customers&rdquo; counts each person once; &ldquo;Paid bookings&rdquo; counts every paid
+            order in the booked dates.
           </span>
         </div>
       </form>
@@ -271,8 +274,9 @@ export default async function Insights2Page({ searchParams }: { searchParams: Pr
             ))}
           </ul>
         </div>
-        <div className="xl:col-span-3 grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="xl:col-span-3 grid grid-cols-2 md:grid-cols-5 gap-3">
           <Kpi label="Customers" value={num(total)} sub={`${num(called)} called by the team`} href={nodeHref("all")} />
+          <Kpi label="Paid bookings" value={num(paidBookings)} sub="Excel of every order ↓" href={exportHref({ node: "bookings" })} download />
           <Kpi label="Converted" value={num(converted)} sub={`${pct(converted, called)}% of called customers`} href={nodeHref("converted")} tone="good" big />
           <Kpi label="After 1st call" value={num(st("first_converted").total)} sub={`${pct(st("first_converted").total, converted)}% of conversions`} href={nodeHref("first_converted")} tone="good" />
           <Kpi label="After more follow-ups" value={num(st("later_converted").total)} sub={`${pct(st("later_converted").total, converted)}% of conversions`} href={nodeHref("later_converted")} tone="good" />
@@ -841,13 +845,24 @@ function Donut({ parts, total }: { parts: { label: string; value: number; color:
   );
 }
 
-function Kpi({ label, value, sub, href, tone, big }: { label: string; value: string; sub: string; href: string; tone?: "good" | "bad" | "pipe"; big?: boolean }) {
+function Kpi({ label, value, sub, href, tone, big, download }: { label: string; value: string; sub: string; href: string; tone?: "good" | "bad" | "pipe"; big?: boolean; download?: boolean }) {
   const color = tone === "good" ? "text-emerald-600" : tone === "bad" ? "text-rose-600" : tone === "pipe" ? "text-amber-600" : "text-gray-900";
-  return (
-    <Link href={href} className={"rounded-xl border shadow-sm p-3 hover:shadow transition block " + (big ? "bg-emerald-50 border-emerald-200" : "bg-white border-gray-200")}>
+  const box = "rounded-xl border shadow-sm p-3 hover:shadow transition block " + (big ? "bg-emerald-50 border-emerald-200" : "bg-white border-gray-200");
+  const body = (
+    <>
       <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
       <p className={"text-2xl font-bold mt-0.5 " + color}>{value}</p>
       <p className="text-[11px] text-slate-400">{sub}</p>
+    </>
+  );
+  // A download is a plain link - next/link would try to open it as a page.
+  return download ? (
+    <a href={href} download className={box}>
+      {body}
+    </a>
+  ) : (
+    <Link href={href} className={box}>
+      {body}
     </Link>
   );
 }
